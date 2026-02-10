@@ -1,0 +1,2310 @@
+--------------------
+-- Load Libraries --
+--------------------
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/HYper-1000/library/refs/heads/main/LIB", true))()
+local ThemeManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/hYpeR1091/LIB/refs/heads/main/theme"))()
+local SaveManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/addons/SaveManager.lua"))()
+
+--------------
+-- Services --
+--------------
+local Services = {
+    Players = game:GetService("Players"),
+    Workspace = game:GetService("Workspace"),
+    RunService = game:GetService("RunService"),
+    UserInput = game:GetService("UserInputService"),
+    VirtualInput = game:GetService("VirtualInputManager"),
+    ContextAction = game:GetService("ContextActionService"),
+    Lighting = game:GetService("Lighting"),
+    ReplicatedStorage = game:GetService("ReplicatedStorage"),
+    CoreGui = game:GetService("CoreGui")
+}
+local LocalPlayer = Services.Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-------------------------------
+-- VALID CHARACTERS TRACKING --
+-------------------------------
+local validcharacters = {}
+local function addtovc(obj)
+    if not obj then return end
+    if not obj:FindFirstChild("Head") and not obj:FindFirstChild("LowerTorso") then return end
+    if obj == LocalPlayer.Character then return end
+    validcharacters[obj] = obj
+end
+local function removefromvc(obj)
+    if not validcharacters[obj] then return end
+    validcharacters[obj] = nil
+end
+for _, v in pairs(Services.Workspace:GetChildren()) do
+    addtovc(v)
+end
+Services.Workspace.ChildAdded:Connect(addtovc)
+Services.Workspace.ChildRemoved:Connect(removefromvc)
+
+----------------------------
+-- HITBOX EXPANDER SYSTEM --
+----------------------------
+local HitboxConfig = {
+    enabled = false,
+    hitboxSize = Vector3.new(10, 11, 10),
+    hitboxTransparency = 0.6,
+    canCollide = false,
+    targetPart = "Head"
+}
+local originalSizes = {}
+local hitboxConnection = nil
+local bypassHook = nil
+local playerList, charList
+
+pcall(function()
+    playerList = getupvalue(getrenv()._G.classes.PlayerClient.updatePlayers, 1)
+    charList = getupvalue(getrenv()._G.classes.Character.getGroundCastResult, 2)
+end)
+
+local function GetProjectileInfo()
+    if not charList or not charList.GetEquippedItem then return 0, 0 end
+    
+    local equippedItem = charList.GetEquippedItem()
+    if equippedItem == nil then
+        return 0, 0
+    else
+        local projectileSpeed = equippedItem.ProjectileSpeed
+        local projectileDrop = equippedItem.ProjectileDrop
+        
+        if projectileSpeed == nil or projectileDrop == nil then
+            return 0, 0
+        else
+            return projectileSpeed, projectileDrop
+        end
+    end
+end
+
+local function GetClosestPlayerForBypass()
+    if not playerList then return nil end
+    
+    local closestPlayer = nil
+    local closestDistance = math.huge
+    local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    
+    for _, v in pairs(playerList) do
+        if rawget(v, "pos") and v.model and v.model.Head and not v.sleeping then
+            local playerPos = v.model.Head.Position
+            local screenPos, onScreen = Camera:WorldToScreenPoint(playerPos)
+            
+            if onScreen then
+                local distanceToCenter = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+                if distanceToCenter < closestDistance then
+                    closestDistance = distanceToCenter
+                    closestPlayer = v
+                end
+            end
+        end
+    end
+    
+    return closestPlayer
+end
+
+local function PredictPosition(origin, target, speed, drop)
+    local distance = (target - origin).Magnitude
+    local timeToHit = distance / speed
+    local predictedY = target.Y + (drop * (timeToHit * drop)) - 1
+    return Vector3.new(target.X, predictedY, target.Z)
+end
+
+local function EnableBypass()
+    if bypassHook then return end
+    
+    local originalNamecall
+    originalNamecall = hookmetamethod(game, "__namecall", newcclosure(function(...)
+        local method = getnamecallmethod()
+        local args = {...}
+        
+        if method == "FireServer" then
+            if args[2] == 10 and args[3] == "Hit" and (args[7] == "Torso" or args[7] == "Head") then
+                args[7] = "Head"
+                args[8] = Vector3.zero
+            end
+            
+            if args[2] == 10 and args[3] == "Fire" then
+                local target = GetClosestPlayerForBypass()
+                if target and target.model and target.model.Head then
+                    local speed, drop = GetProjectileInfo()
+                    if speed > 0 then
+                        local predictedPos = PredictPosition(args[4].Position, target.model.Head.Position, speed, drop)
+                        args[4] = CFrame.lookAt(args[4].Position, predictedPos)
+                    end
+                end
+            end
+            
+            return originalNamecall(unpack(args))
+        end
+        
+        return originalNamecall(...)
+    end))
+    
+    bypassHook = originalNamecall
+    print("[Execly] NBD Bypass enabled")
+end
+
+local function DisableBypass()
+    if bypassHook then
+        bypassHook = nil
+        print("[Execly] NBD Bypass disabled")
+    end
+end
+
+local function EnableHitboxExpander()
+    if hitboxConnection then return end
+    
+    for _, character in pairs(validcharacters) do
+        if character and character.Parent then
+            local part = character:FindFirstChild(HitboxConfig.targetPart)
+            if part and part:IsA("BasePart") and not originalSizes[character] then
+                originalSizes[character] = {
+                    Size = part.Size,
+                    Transparency = part.Transparency,
+                    CanCollide = part.CanCollide
+                }
+            end
+        end
+    end
+    
+    hitboxConnection = Services.RunService.Heartbeat:Connect(function()
+        for character, _ in pairs(validcharacters) do
+            if character and character.Parent then
+                local part = character:FindFirstChild(HitboxConfig.targetPart)
+                if part and part:IsA("BasePart") then
+                    pcall(function()
+                        if not originalSizes[character] then
+                            originalSizes[character] = {
+                                Size = part.Size,
+                                Transparency = part.Transparency,
+                                CanCollide = part.CanCollide
+                            }
+                        end
+                        
+                        part.Size = HitboxConfig.hitboxSize
+                        part.Transparency = HitboxConfig.hitboxTransparency
+                        part.CanCollide = HitboxConfig.canCollide
+                    end)
+                end
+            end
+        end
+    end)
+    
+    EnableBypass()
+    
+    print("[Execly] Hitbox expander enabled with NBD Bypass")
+end
+
+local function DisableHitboxExpander()
+    if hitboxConnection then
+        hitboxConnection:Disconnect()
+        hitboxConnection = nil
+    end
+    
+    for character, data in pairs(originalSizes) do
+        if character and character.Parent then
+            local part = character:FindFirstChild(HitboxConfig.targetPart)
+            if part and part:IsA("BasePart") then
+                pcall(function()
+                    part.Size = data.Size
+                    part.Transparency = data.Transparency
+                    part.CanCollide = data.CanCollide
+                end)
+            end
+        end
+    end
+    
+    originalSizes = {}
+    DisableBypass()
+    
+    print("[Execly] Hitbox expander disabled")
+end
+
+local function UpdateHitboxSize()
+    originalSizes = {}
+end
+
+-----------------------
+-- SILENT AIM SYSTEM --
+-----------------------
+local players = {}
+local createProjectile
+
+local SilentAimSettings = {
+    Enabled = false,
+    HitPart = "Head",
+    MaxDistance = 2500,
+    TargetSleeping = false,
+    TargetScientists = false,
+    FOV_Show = true,
+    FOV_Size = 200,
+    FOV_Color = Color3.fromRGB(255, 255, 255),
+    Snapline = true,
+    TargetCircle = true,
+    Highlight = true,
+    HighlightColor = Color3.fromRGB(255, 255, 255),
+    PredictionEnabled = true
+}
+
+local validGuns = {
+    "AR15", "C9", "Crossbow", "Bow", "EnergyRifle", "GaussRifle",
+    "HMAR", "KABAR", "LeverActionRifle", "M4A1", "PipePistol",
+    "PipeSMG", "PumpShotgun", "SCAR", "SVD", "USP9", "UZI", "Blunderbuss"
+}
+
+local function IsValidGun(gun)
+    return table.find(validGuns, tostring(gun)) ~= nil
+end
+
+-- Silent Aim Drawing Elements
+local SilentFOVCircle = Drawing.new("Circle")
+SilentFOVCircle.Visible = false
+SilentFOVCircle.Thickness = 1
+SilentFOVCircle.Color = Color3.fromRGB(255, 255, 255)
+SilentFOVCircle.Radius = 200
+SilentFOVCircle.Filled = false
+SilentFOVCircle.NumSides = 64
+SilentFOVCircle.ZIndex = 999
+
+local SilentSnapLine = Drawing.new("Line")
+SilentSnapLine.Visible = false
+SilentSnapLine.Color = Color3.fromRGB(255, 255, 255)
+SilentSnapLine.Thickness = 1
+SilentSnapLine.ZIndex = 998
+
+local SilentTargetCircle = Drawing.new("Circle")
+SilentTargetCircle.Visible = false
+SilentTargetCircle.Thickness = 1
+SilentTargetCircle.Color = Color3.fromRGB(255, 255, 255)
+SilentTargetCircle.Radius = 5
+SilentTargetCircle.Filled = false
+SilentTargetCircle.NumSides = 32
+
+local SilentHL = Instance.new("Highlight")
+SilentHL.Name = "SilentAimHighlight"
+SilentHL.Parent = Services.CoreGui
+SilentHL.FillTransparency = 1
+SilentHL.OutlineColor = Color3.fromRGB(255, 255, 255)
+
+-- Find createProjectile function
+for i, v in getgc() do
+    if typeof(v) == "function" and not iscclosure(v) then
+        local consts = debug.getconstants(v)
+        local info = debug.info(v, "s")
+        if consts[1] == "ProjectileSpeed" and string.match(info, "RangedWeaponClient") then
+            createProjectile = v
+            print("[Execly] Found createProjectile function")
+        elseif debug.info(v, "n") == "updatePlayers" and string.match(info, "PlayerClient") then
+            players = debug.getupvalue(v, 1)
+            print("[Execly] Found players table")
+        end
+    end
+end
+
+-- Visibility check
+local function isPlayerVisible(hitPart)
+    local raycastParams = RaycastParams.new()
+    raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+    raycastParams.FilterDescendantsInstances = {Camera.Parent or Camera}
+    raycastParams.IgnoreWater = true
+    local origin = Camera.CFrame.Position
+    local direction = (hitPart.Position - origin)
+    local rayResult = workspace:Raycast(origin, direction, raycastParams)
+    if rayResult then
+        local hitModel = rayResult.Instance:FindFirstAncestorOfClass("Model")
+        if hitModel and hitModel == hitPart.Parent then
+            return true
+        end
+        return false
+    end
+    return true
+end
+
+-- Get closest target
+local function getClosestPlayer()
+    local closest = nil
+    local closestIndex = 0
+    local closestDist = math.huge
+    local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    
+    for idx, player in pairs(players) do
+        if not player.model then continue end
+        if player.sleeping and not SilentAimSettings.TargetSleeping then continue end
+        if player.type == "Scientist" and not SilentAimSettings.TargetScientists then continue end
+        
+        local hitPart = player.model:FindFirstChild(SilentAimSettings.HitPart)
+        if not hitPart then hitPart = player.model:FindFirstChild("Head") end
+        if not hitPart then continue end
+        
+        local screenPos, onScreen = Camera:WorldToViewportPoint(hitPart.Position)
+        if not onScreen or screenPos.Z <= 0 then continue end
+        
+        local dist2D = (center - Vector2.new(screenPos.X, screenPos.Y)).Magnitude
+        if dist2D > SilentFOVCircle.Radius then continue end
+        
+        local dist3D = (hitPart.Position - Camera.CFrame.Position).Magnitude
+        if dist3D > SilentAimSettings.MaxDistance then continue end
+        
+        if not isPlayerVisible(hitPart) then continue end
+        
+        if dist2D < closestDist then
+            closestDist = dist2D
+            closest = hitPart
+            closestIndex = idx
+        end
+    end
+    
+    return closest, closestIndex
+end
+
+-- Calculate bullet drop
+local function CalculateBulletDrop(tPos, tVel, cPos, pSpeed, pDrop)
+    if not SilentAimSettings.PredictionEnabled then return tPos end
+    
+    local dTT = (tPos - cPos).Magnitude
+    local tTT = dTT / pSpeed
+    local horizontalVel = Vector3.new(tVel.X, 0, tVel.Z) * 7
+    local verticalVel = Vector3.new(0, tVel.Y, 0) * 2
+    local adjustedVel = horizontalVel + verticalVel
+    local pTP = tPos + (adjustedVel * tTT)
+    local dP = -pDrop ^ (tTT * pDrop) + 1
+    local pPWD = pTP - Vector3.new(0, dP, 0)
+    return pPWD
+end
+
+-- Hook createProjectile
+local oldCreateProjectile
+
+local function HookSilentAim()
+    if oldCreateProjectile or not createProjectile then 
+        warn("[Execly] Silent Aim already hooked or createProjectile not found")
+        return 
+    end
+    
+    oldCreateProjectile = hookfunction(createProjectile, function(cFrame, weaponInfo, isLocal, p63, p64)
+        if isLocal and SilentAimSettings.Enabled then
+            local hitPart, index = getClosestPlayer()
+            if hitPart and IsValidGun(weaponInfo.type) then
+                local playerVelocity = Vector3.zero
+                for i, player in pairs(players) do
+                    if i == index and player.velocityVector then
+                        playerVelocity = player.velocityVector
+                        break
+                    end
+                end
+                
+                local prediction = CalculateBulletDrop(
+                    hitPart.Position,
+                    playerVelocity,
+                    cFrame.Position,
+                    weaponInfo.ProjectileSpeed,
+                    weaponInfo.ProjectileDrop or 0
+                )
+                
+                cFrame = CFrame.new(cFrame.Position, prediction)
+            end
+        end
+        return oldCreateProjectile(cFrame, weaponInfo, isLocal, p63, p64)
+    end)
+    
+    print("[Execly] Silent Aim hook installed successfully!")
+end
+
+local function UnhookSilentAim()
+    if oldCreateProjectile and createProjectile then
+        hookfunction(createProjectile, oldCreateProjectile)
+        oldCreateProjectile = nil
+        print("[Execly] Silent Aim hook removed")
+    end
+end
+
+-- Update silent aim visuals
+Services.RunService.RenderStepped:Connect(function()
+    pcall(function()
+        local center = Camera.ViewportSize / 2
+        local baseRadius = SilentAimSettings.FOV_Size
+        local fovScale = baseRadius * (math.tan(math.rad(50)) / math.tan(math.rad(Camera.FieldOfView))) ^ 0.35
+        
+        if not SilentAimSettings.Enabled then
+            SilentFOVCircle.Visible = false
+            SilentSnapLine.Visible = false
+            SilentTargetCircle.Visible = false
+            SilentHL.Adornee = nil
+            return
+        end
+        
+        SilentFOVCircle.Radius = fovScale
+        SilentFOVCircle.Position = center
+        SilentFOVCircle.Visible = SilentAimSettings.FOV_Show
+        SilentFOVCircle.Color = SilentAimSettings.FOV_Color
+        
+        local targetHead = getClosestPlayer()
+        
+        if targetHead then
+            local screenPos, onScreen = Camera:WorldToViewportPoint(targetHead.Position)
+            local screenVec = Vector2.new(screenPos.X, screenPos.Y)
+            
+            if SilentAimSettings.Snapline and onScreen then
+                SilentSnapLine.From = center
+                SilentSnapLine.To = screenVec
+                SilentSnapLine.Visible = true
+                SilentSnapLine.Color = SilentAimSettings.FOV_Color
+            else
+                SilentSnapLine.Visible = false
+            end
+            
+            if SilentAimSettings.TargetCircle and onScreen then
+                SilentTargetCircle.Position = screenVec
+                SilentTargetCircle.Visible = true
+                SilentTargetCircle.Color = SilentAimSettings.FOV_Color
+            else
+                SilentTargetCircle.Visible = false
+            end
+            
+            if SilentAimSettings.Highlight then
+                SilentHL.Adornee = targetHead.Parent
+                SilentHL.OutlineColor = SilentAimSettings.HighlightColor
+            else
+                SilentHL.Adornee = nil
+            end
+        else
+            SilentHL.Adornee = nil
+            SilentSnapLine.Visible = false
+            SilentTargetCircle.Visible = false
+        end
+    end)
+end)
+
+-----------------
+-- Main Window --
+-----------------
+local Window = Library:CreateWindow({
+    Title = 'Execly. | HEX',
+    Center = true,
+    AutoShow = true,
+    TabPadding = 8,
+    MenuFadeTime = 0.2
+})
+
+local Tabs = {
+    Combat = Window:AddTab('Combat'),
+    PlayerESP = Window:AddTab('Player ESP'),
+    World = Window:AddTab('World'),
+    ['UI Settings'] = Window:AddTab('UI Settings'),
+}
+
+-----------------
+-- COMBAT TAB --
+-----------------
+
+-- Silent Aim Section
+local SilentAimGroup = Tabs.Combat:AddLeftGroupbox('Silent Aim')
+
+SilentAimGroup:AddToggle('SilentAimEnabled', {
+    Text = 'Enable Silent Aim',
+    Default = false,
+    Tooltip = 'Automatically aim at closest target within FOV',
+    Callback = function(val)
+        SilentAimSettings.Enabled = val
+        if val then
+            HookSilentAim()
+        else
+            UnhookSilentAim()
+        end
+    end
+})
+
+SilentAimGroup:AddDropdown('HitPart', {
+    Values = {'Head', 'UpperTorso', 'LowerTorso'},
+    Default = 1,
+    Multi = false,
+    Text = 'Hit Part',
+    Tooltip = 'Body part to target',
+    Callback = function(val)
+        SilentAimSettings.HitPart = val
+    end
+})
+
+SilentAimGroup:AddSlider('MaxDistance', {
+    Text = 'Max Distance',
+    Default = 2500,
+    Min = 100,
+    Max = 5000,
+    Rounding = 0,
+    Compact = false,
+    Callback = function(val)
+        SilentAimSettings.MaxDistance = val
+    end
+})
+
+SilentAimGroup:AddToggle('TargetSleeping', {
+    Text = 'Target Sleeping',
+    Default = false,
+    Tooltip = 'Target sleeping players',
+    Callback = function(val)
+        SilentAimSettings.TargetSleeping = val
+    end
+})
+
+SilentAimGroup:AddToggle('TargetScientists', {
+    Text = 'Target Scientists',
+    Default = false,
+    Tooltip = 'Target NPC scientists',
+    Callback = function(val)
+        SilentAimSettings.TargetScientists = val
+    end
+})
+
+SilentAimGroup:AddToggle('PredictionEnabled', {
+    Text = 'Prediction',
+    Default = true,
+    Tooltip = 'Predict player movement',
+    Callback = function(val)
+        SilentAimSettings.PredictionEnabled = val
+    end
+})
+
+-- Hitbox Expander Section
+local HitboxExpanderGroup = Tabs.Combat:AddRightGroupbox('Hitbox Expander')
+
+HitboxExpanderGroup:AddToggle('HitboxEnabled', {
+    Text = 'Enable Hitbox Expander',
+    Default = false,
+    Tooltip = 'Expands player hitboxes for easier hits',
+    Callback = function(val)
+        HitboxConfig.enabled = val
+        if val then
+            EnableHitboxExpander()
+        else
+            DisableHitboxExpander()
+        end
+    end
+})
+
+HitboxExpanderGroup:AddDropdown('HitboxTargetPart', {
+    Values = {'Head', 'UpperTorso', 'LowerTorso'},
+    Default = 1,
+    Multi = false,
+    Text = 'Target Part',
+    Tooltip = 'Which body part to expand',
+    Callback = function(val)
+        HitboxConfig.targetPart = val
+        UpdateHitboxSize()
+    end
+})
+
+HitboxExpanderGroup:AddSlider('HitboxSizeX', {
+    Text = 'Hitbox Width (X)',
+    Default = 10,
+    Min = 1,
+    Max = 20,
+    Rounding = 1,
+    Compact = false,
+    Callback = function(val)
+        HitboxConfig.hitboxSize = Vector3.new(val, HitboxConfig.hitboxSize.Y, HitboxConfig.hitboxSize.Z)
+        UpdateHitboxSize()
+    end
+})
+
+HitboxExpanderGroup:AddSlider('HitboxSizeY', {
+    Text = 'Hitbox Height (Y)',
+    Default = 11,
+    Min = 1,
+    Max = 20,
+    Rounding = 1,
+    Compact = false,
+    Callback = function(val)
+        HitboxConfig.hitboxSize = Vector3.new(HitboxConfig.hitboxSize.X, val, HitboxConfig.hitboxSize.Z)
+        UpdateHitboxSize()
+    end
+})
+
+HitboxExpanderGroup:AddSlider('HitboxSizeZ', {
+    Text = 'Hitbox Depth (Z)',
+    Default = 10,
+    Min = 1,
+    Max = 20,
+    Rounding = 1,
+    Compact = false,
+    Callback = function(val)
+        HitboxConfig.hitboxSize = Vector3.new(HitboxConfig.hitboxSize.X, HitboxConfig.hitboxSize.Y, val)
+        UpdateHitboxSize()
+    end
+})
+
+HitboxExpanderGroup:AddSlider('HitboxTransparency', {
+    Text = 'Transparency',
+    Default = 0.6,
+    Min = 0,
+    Max = 1,
+    Rounding = 2,
+    Compact = false,
+    Callback = function(val)
+        HitboxConfig.hitboxTransparency = val
+    end
+})
+
+HitboxExpanderGroup:AddToggle('HitboxCanCollide', {
+    Text = 'Can Collide',
+    Default = false,
+    Tooltip = 'Enable collision on expanded hitboxes',
+    Callback = function(val)
+        HitboxConfig.canCollide = val
+    end
+})
+
+-- Silent Aim Visuals Section
+local SilentVisualsGroup = Tabs.Combat:AddLeftGroupbox('Silent Aim Visuals')
+
+SilentVisualsGroup:AddToggle('FOV_Show', {
+    Text = 'Show FOV Circle',
+    Default = true,
+    Callback = function(val)
+        SilentAimSettings.FOV_Show = val
+    end
+})
+
+SilentVisualsGroup:AddSlider('FOV_Size', {
+    Text = 'FOV Size',
+    Default = 200,
+    Min = 50,
+    Max = 500,
+    Rounding = 0,
+    Compact = false,
+    Callback = function(val)
+        SilentAimSettings.FOV_Size = val
+    end
+})
+
+SilentVisualsGroup:AddLabel('FOV Color'):AddColorPicker('FOV_Color', {
+    Default = Color3.fromRGB(255, 255, 255),
+    Title = 'FOV Color',
+    Callback = function(val)
+        SilentAimSettings.FOV_Color = val
+    end
+})
+
+SilentVisualsGroup:AddToggle('Snapline', {
+    Text = 'Show Snapline',
+    Default = true,
+    Callback = function(val)
+        SilentAimSettings.Snapline = val
+    end
+})
+
+SilentVisualsGroup:AddToggle('TargetCircle', {
+    Text = 'Show Target Circle',
+    Default = true,
+    Callback = function(val)
+        SilentAimSettings.TargetCircle = val
+    end
+})
+
+SilentVisualsGroup:AddToggle('Highlight', {
+    Text = 'Highlight Target',
+    Default = true,
+    Callback = function(val)
+        SilentAimSettings.Highlight = val
+    end
+})
+
+SilentVisualsGroup:AddLabel('Highlight Color'):AddColorPicker('HighlightColor', {
+    Default = Color3.fromRGB(255, 255, 255),
+    Title = 'Highlight Color',
+    Callback = function(val)
+        SilentAimSettings.HighlightColor = val
+    end
+})
+
+---------
+-- esp --
+---------
+
+-----------------------
+-- WEAPON DETECTION --
+-----------------------
+
+-- Set attributes for weapon names
+pcall(function()
+    local HandModels = Services.ReplicatedStorage:FindFirstChild("HandModels")
+    if HandModels then
+        for i, v in pairs(HandModels:GetChildren()) do
+            v:SetAttribute("name", v.Name)
+        end
+    end
+end)
+
+-- Function to get tool/weapon name
+local function GetToolName(InputModel)
+    local HandModel = InputModel
+    if HandModel and HandModel:GetAttribute("name") then
+        return tostring(HandModel:GetAttribute("name"))
+    end
+    return nil
+end
+
+-----------------------
+-- PLAYER ESP SYSTEM --
+-----------------------
+
+local ESPContainer = Instance.new("Folder", Services.CoreGui.RobloxGui)
+ESPContainer.Name = "ESPContainer"
+
+local skeleton_order = {
+    ["LeftFoot"] = "LeftLowerLeg", ["LeftLowerLeg"] = "LeftUpperLeg", ["LeftUpperLeg"] = "LowerTorso",
+    ["RightFoot"] = "RightLowerLeg", ["RightLowerLeg"] = "RightUpperLeg", ["RightUpperLeg"] = "LowerTorso",
+    ["LeftHand"] = "LeftLowerArm", ["LeftLowerArm"] = "LeftUpperArm", ["LeftUpperArm"] = "Torso",
+    ["RightHand"] = "RightLowerArm", ["RightLowerArm"] = "RightUpperArm", ["RightUpperArm"] = "Torso",
+    ["LowerTorso"] = "Torso", ["Torso"] = "Head"
+}
+
+local ESPSystem = {
+    Loaded = false,
+    LoadedPlayers = {},
+    Connections = {},
+    Settings = {
+        Enabled = false,
+        BoxType = "2D", -- "2D", "3D", "Corner", "None"
+        BoxFill = true,
+        Name = true,
+        Distance = false,
+        Weapon = false,
+        Skeleton = false,
+        Tracers = false,
+        TracerOrigin = "Bottom", -- "Bottom", "Middle", "Top"
+        Chams = false,
+        LookDirection = false,
+        LookDirectionLength = 10,
+        MaxDistance = 1500,
+        Color = Color3.fromRGB(0, 145, 255),
+        UseRainbow = false,
+        ShowSleepers = true
+    }
+}
+
+local function worldToScreen(world)
+    local screen, inBounds = Camera:WorldToViewportPoint(world)
+    return Vector2.new(screen.X, screen.Y), inBounds, screen.Z
+end
+
+-- DYNAMIC CORNER CALCULATION - Follows actual body parts
+local function calculateDynamicCorners(model)
+    local parts = {}
+    
+    -- Collect all relevant body parts
+    for _, child in ipairs(model:GetChildren()) do
+        if child:IsA("BasePart") and (
+            child.Name == "Head" or 
+            child.Name:find("Torso") or 
+            child.Name:find("Arm") or 
+            child.Name:find("Leg") or 
+            child.Name:find("Hand") or 
+            child.Name:find("Foot")
+        ) then
+            table.insert(parts, child)
+        end
+    end
+    
+    if #parts == 0 then return nil end
+    
+    local screenPositions = {}
+    
+    -- Get screen positions of all corners of all parts
+    for _, part in ipairs(parts) do
+        local size = part.Size
+        local cf = part.CFrame
+        
+        -- Calculate 8 corners of each part
+        local corners = {
+            cf * CFrame.new(-size.X/2, size.Y/2, -size.Z/2),
+            cf * CFrame.new(size.X/2, size.Y/2, -size.Z/2),
+            cf * CFrame.new(-size.X/2, size.Y/2, size.Z/2),
+            cf * CFrame.new(size.X/2, size.Y/2, size.Z/2),
+            cf * CFrame.new(-size.X/2, -size.Y/2, -size.Z/2),
+            cf * CFrame.new(size.X/2, -size.Y/2, -size.Z/2),
+            cf * CFrame.new(-size.X/2, -size.Y/2, size.Z/2),
+            cf * CFrame.new(size.X/2, -size.Y/2, size.Z/2)
+        }
+        
+        for _, corner in ipairs(corners) do
+            local screenPos, onScreen = worldToScreen(corner.Position)
+            if onScreen then
+                table.insert(screenPositions, screenPos)
+            end
+        end
+    end
+    
+    if #screenPositions == 0 then return nil end
+    
+    -- Find bounding box
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+    
+    for _, pos in ipairs(screenPositions) do
+        minX = math.min(minX, pos.X)
+        minY = math.min(minY, pos.Y)
+        maxX = math.max(maxX, pos.X)
+        maxY = math.max(maxY, pos.Y)
+    end
+    
+    return {
+        topLeft = Vector2.new(minX, minY),
+        topRight = Vector2.new(maxX, minY),
+        bottomLeft = Vector2.new(minX, maxY),
+        bottomRight = Vector2.new(maxX, maxY)
+    }
+end
+
+-- Calculate 3D bounding box for a model
+local function calculate3DBox(model)
+    local parts = {}
+    
+    for _, child in ipairs(model:GetChildren()) do
+        if child:IsA("BasePart") and (
+            child.Name == "Head" or 
+            child.Name:find("Torso") or 
+            child.Name:find("Arm") or 
+            child.Name:find("Leg") or 
+            child.Name:find("Hand") or 
+            child.Name:find("Foot")
+        ) then
+            table.insert(parts, child)
+        end
+    end
+    
+    if #parts == 0 then return nil end
+    
+    -- Calculate bounding box in world space
+    local minX, minY, minZ = math.huge, math.huge, math.huge
+    local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+    
+    for _, part in ipairs(parts) do
+        local size = part.Size
+        local cf = part.CFrame
+        
+        local corners = {
+            cf * CFrame.new(-size.X/2, size.Y/2, -size.Z/2),
+            cf * CFrame.new(size.X/2, size.Y/2, -size.Z/2),
+            cf * CFrame.new(-size.X/2, size.Y/2, size.Z/2),
+            cf * CFrame.new(size.X/2, size.Y/2, size.Z/2),
+            cf * CFrame.new(-size.X/2, -size.Y/2, -size.Z/2),
+            cf * CFrame.new(size.X/2, -size.Y/2, -size.Z/2),
+            cf * CFrame.new(-size.X/2, -size.Y/2, size.Z/2),
+            cf * CFrame.new(size.X/2, -size.Y/2, size.Z/2)
+        }
+        
+        for _, corner in ipairs(corners) do
+            local pos = corner.Position
+            minX = math.min(minX, pos.X)
+            minY = math.min(minY, pos.Y)
+            minZ = math.min(minZ, pos.Z)
+            maxX = math.max(maxX, pos.X)
+            maxY = math.max(maxY, pos.Y)
+            maxZ = math.max(maxZ, pos.Z)
+        end
+    end
+    
+    -- Create 8 corners of the 3D box
+    local corners3D = {
+        Vector3.new(minX, maxY, minZ), -- Top front left
+        Vector3.new(maxX, maxY, minZ), -- Top front right
+        Vector3.new(minX, maxY, maxZ), -- Top back left
+        Vector3.new(maxX, maxY, maxZ), -- Top back right
+        Vector3.new(minX, minY, minZ), -- Bottom front left
+        Vector3.new(maxX, minY, minZ), -- Bottom front right
+        Vector3.new(minX, minY, maxZ), -- Bottom back left
+        Vector3.new(maxX, minY, maxZ)  -- Bottom back right
+    }
+    
+    -- Convert to screen space
+    local screenCorners = {}
+    local allOnScreen = true
+    
+    for i, corner in ipairs(corners3D) do
+        local screenPos, onScreen = worldToScreen(corner)
+        screenCorners[i] = screenPos
+        if not onScreen then
+            allOnScreen = false
+        end
+    end
+    
+    return screenCorners, allOnScreen
+end
+
+local function getRainbowColor()
+    local time = tick() * 0.5
+    local r = (math.sin(time) + 1) / 2
+    local g = (math.sin(time + 2 * math.pi / 3) + 1) / 2
+    local b = (math.sin(time + 4 * math.pi / 3) + 1) / 2
+    return Color3.new(r, g, b)
+end
+
+local function createDrawing(type, properties)
+    local obj = Drawing.new(type)
+    for prop, value in pairs(properties) do
+        obj[prop] = value
+    end
+    return obj
+end
+
+local function IsSleepingESP(model)
+    if not model then return false end
+    local success, result = pcall(function()
+        local animController = model:FindFirstChild("AnimationController")
+        if not animController then return false end
+        local animator = animController:FindFirstChild("Animator")
+        if not animator then return false end
+        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+            if track.Animation and track.Animation.AnimationId == "rbxassetid://13280887764" then
+                return true
+            end
+        end
+        return false
+    end)
+    return success and result or false
+end
+
+-- Get equipped weapon name using HandModel
+local function GetEquippedWeapon(model)
+    local handModel = model:FindFirstChild("HandModel")
+    if handModel then
+        local weaponName = GetToolName(handModel)
+        if weaponName then
+            return weaponName
+        end
+    end
+    return "None"
+end
+
+function ESPSystem:CreatePlayerESP(model)
+    if not model or not model:FindFirstChild("Head") or not model:FindFirstChild("LowerTorso") then
+        return
+    end
+    
+    if self.LoadedPlayers[model] then
+        return
+    end
+    
+    local player = Services.Players:GetPlayerFromCharacter(model)
+    local playerName = player and player.Name or "Player"
+    
+    self.LoadedPlayers[model] = {
+        obj = {
+            box_fill = createDrawing("Square", { Filled = true, Visible = false, Transparency = 0.3 }),
+            box_outline = createDrawing("Square", { Filled = false, Thickness = 3, Visible = false, Color = Color3.new(0, 0, 0), ZIndex = -1 }),
+            box = createDrawing("Square", { Filled = false, Thickness = 1, Visible = false }),
+            name = createDrawing("Text", { 
+                Center = true, 
+                Visible = false, 
+                Size = 14, 
+                Font = Drawing.Fonts.Plex, 
+                Outline = true, 
+                OutlineColor = Color3.new(0, 0, 0) 
+            }),
+            tracer = createDrawing("Line", { Thickness = 1, Visible = false }),
+            -- Look Direction Components
+            lookdir = createDrawing("Line", { Thickness = 2, Visible = false }),
+            lookdir_arrow1 = createDrawing("Line", { Thickness = 2, Visible = false }),
+            lookdir_arrow2 = createDrawing("Line", { Thickness = 2, Visible = false }),
+            -- 3D Box Lines (12 edges of a cube)
+            box3d_1 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_2 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_3 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_4 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_5 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_6 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_7 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_8 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_9 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_10 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_11 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            box3d_12 = createDrawing("Line", { Thickness = 1, Visible = false }),
+            -- Corner Box Lines
+            corner_tl_1 = createDrawing("Line", { Thickness = 2, Visible = false }),
+            corner_tl_2 = createDrawing("Line", { Thickness = 2, Visible = false }),
+            corner_tr_1 = createDrawing("Line", { Thickness = 2, Visible = false }),
+            corner_tr_2 = createDrawing("Line", { Thickness = 2, Visible = false }),
+            corner_bl_1 = createDrawing("Line", { Thickness = 2, Visible = false }),
+            corner_bl_2 = createDrawing("Line", { Thickness = 2, Visible = false }),
+            corner_br_1 = createDrawing("Line", { Thickness = 2, Visible = false }),
+            corner_br_2 = createDrawing("Line", { Thickness = 2, Visible = false })
+        },
+        chams = Instance.new("Highlight", ESPContainer),
+        distance = createDrawing("Text", {
+            Text = "0m",
+            Size = 13,
+            Center = true,
+            Visible = false,
+            Outline = true,
+            OutlineColor = Color3.new(0, 0, 0),
+            Font = Drawing.Fonts.Plex
+        }),
+        weapon = createDrawing("Text", {
+            Text = "None",
+            Size = 13,
+            Center = true,
+            Visible = false,
+            Outline = true,
+            OutlineColor = Color3.new(0, 0, 0),
+            Font = Drawing.Fonts.Plex
+        }),
+        playerName = playerName
+    }
+    
+    for required, _ in pairs(skeleton_order) do
+        self.LoadedPlayers[model].obj["skeleton_" .. required] = createDrawing("Line", { Visible = false, Thickness = 1 })
+    end
+    
+    local espData = self.LoadedPlayers[model]
+    local head = model:FindFirstChild("Head")
+    local lowertorso = model:FindFirstChild("LowerTorso")
+    
+    espData.chams.Adornee = model
+    espData.chams.Enabled = false
+    espData.chams.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    
+    local function updateColors()
+        local color = self.Settings.UseRainbow and getRainbowColor() or self.Settings.Color
+        
+        espData.obj.box.Color = color
+        espData.obj.box_fill.Color = color
+        espData.obj.name.Color = color
+        espData.obj.tracer.Color = color
+        espData.obj.lookdir.Color = color
+        espData.obj.lookdir_arrow1.Color = color
+        espData.obj.lookdir_arrow2.Color = color
+        
+        for i = 1, 12 do
+            espData.obj["box3d_" .. i].Color = color
+        end
+        
+        for _, suffix in ipairs({"tl_1", "tl_2", "tr_1", "tr_2", "bl_1", "bl_2", "br_1", "br_2"}) do
+            espData.obj["corner_" .. suffix].Color = color
+        end
+        
+        if espData.distance then espData.distance.Color = color end
+        if espData.weapon then espData.weapon.Color = color end
+        
+        espData.chams.FillColor = color
+        espData.chams.OutlineColor = color
+        
+        for required, _ in pairs(skeleton_order) do
+            local skeletonLine = espData.obj["skeleton_" .. required]
+            if skeletonLine then
+                skeletonLine.Color = color
+            end
+        end
+    end
+    
+    local function toggleVisibility(visible, sleeping)
+        if not espData.obj then return end
+        
+        if sleeping and not self.Settings.ShowSleepers then
+            for _, v in pairs(espData.obj) do
+                if v and v.Visible ~= nil then
+                    v.Visible = false
+                end
+            end
+            if espData.chams then
+                espData.chams.Enabled = false
+            end
+            if espData.distance then
+                espData.distance.Visible = false
+            end
+            if espData.weapon then
+                espData.weapon.Visible = false
+            end
+            return
+        end
+        
+        if not visible then
+            for _, v in pairs(espData.obj) do
+                if v and v.Visible ~= nil then
+                    v.Visible = false
+                end
+            end
+            if espData.chams then
+                espData.chams.Enabled = false
+            end
+            if espData.distance then
+                espData.distance.Visible = false
+            end
+            if espData.weapon then
+                espData.weapon.Visible = false
+            end
+        end
+    end
+    
+    espData.connection = Services.RunService.RenderStepped:Connect(function()
+        if not self.Settings.Enabled then
+            toggleVisibility(false, false)
+            return
+        end
+        
+        if not (head and head.Parent and lowertorso and lowertorso.Parent) then
+            toggleVisibility(false, false)
+            return
+        end
+        
+        local _, onScreen = worldToScreen(head.Position)
+        if not onScreen then
+            toggleVisibility(false, false)
+            return
+        end
+        
+        local distance = (Camera.CFrame.Position - head.Position).Magnitude
+        if distance > self.Settings.MaxDistance then
+            toggleVisibility(false, false)
+            return
+        end
+        
+        local sleeping = IsSleepingESP(model)
+        
+        if sleeping and not self.Settings.ShowSleepers then
+            toggleVisibility(false, true)
+            return
+        end
+        
+        updateColors()
+        
+        local corners = calculateDynamicCorners(model)
+        if not corners then
+            toggleVisibility(false, sleeping)
+            return
+        end
+        
+        local pos = corners.topLeft
+        local size = corners.bottomRight - corners.topLeft
+        
+        espData.obj.box.Visible = false
+        espData.obj.box_outline.Visible = false
+        espData.obj.box_fill.Visible = false
+        for i = 1, 12 do
+            espData.obj["box3d_" .. i].Visible = false
+        end
+        for _, suffix in ipairs({"tl_1", "tl_2", "tr_1", "tr_2", "bl_1", "bl_2", "br_1", "br_2"}) do
+            espData.obj["corner_" .. suffix].Visible = false
+        end
+        
+        -- 2D Box
+        if self.Settings.BoxType == "2D" and not sleeping then
+            espData.obj.box.Position = pos
+            espData.obj.box.Size = size
+            espData.obj.box.Visible = true
+            
+            espData.obj.box_outline.Position = pos + Vector2.new(1, 1)
+            espData.obj.box_outline.Size = size - Vector2.new(1, 1)
+            espData.obj.box_outline.Visible = true
+            
+            if self.Settings.BoxFill then
+                espData.obj.box_fill.Position = pos
+                espData.obj.box_fill.Size = size
+                espData.obj.box_fill.Visible = true
+            end
+        end
+        
+        -- 3D Box
+        if self.Settings.BoxType == "3D" and not sleeping then
+            local corners3D, allVisible = calculate3DBox(model)
+            if corners3D then
+                espData.obj.box3d_1.From = corners3D[1]
+                espData.obj.box3d_1.To = corners3D[2]
+                espData.obj.box3d_1.Visible = true
+                
+                espData.obj.box3d_2.From = corners3D[2]
+                espData.obj.box3d_2.To = corners3D[4]
+                espData.obj.box3d_2.Visible = true
+                
+                espData.obj.box3d_3.From = corners3D[4]
+                espData.obj.box3d_3.To = corners3D[3]
+                espData.obj.box3d_3.Visible = true
+                
+                espData.obj.box3d_4.From = corners3D[3]
+                espData.obj.box3d_4.To = corners3D[1]
+                espData.obj.box3d_4.Visible = true
+                
+                espData.obj.box3d_5.From = corners3D[5]
+                espData.obj.box3d_5.To = corners3D[6]
+                espData.obj.box3d_5.Visible = true
+                
+                espData.obj.box3d_6.From = corners3D[6]
+                espData.obj.box3d_6.To = corners3D[8]
+                espData.obj.box3d_6.Visible = true
+                
+                espData.obj.box3d_7.From = corners3D[8]
+                espData.obj.box3d_7.To = corners3D[7]
+                espData.obj.box3d_7.Visible = true
+                
+                espData.obj.box3d_8.From = corners3D[7]
+                espData.obj.box3d_8.To = corners3D[5]
+                espData.obj.box3d_8.Visible = true
+                
+                espData.obj.box3d_9.From = corners3D[1]
+                espData.obj.box3d_9.To = corners3D[5]
+                espData.obj.box3d_9.Visible = true
+                
+                espData.obj.box3d_10.From = corners3D[2]
+                espData.obj.box3d_10.To = corners3D[6]
+                espData.obj.box3d_10.Visible = true
+                
+                espData.obj.box3d_11.From = corners3D[3]
+                espData.obj.box3d_11.To = corners3D[7]
+                espData.obj.box3d_11.Visible = true
+                
+                espData.obj.box3d_12.From = corners3D[4]
+                espData.obj.box3d_12.To = corners3D[8]
+                espData.obj.box3d_12.Visible = true
+            else
+                for i = 1, 12 do
+                    espData.obj["box3d_" .. i].Visible = false
+                end
+            end
+        end
+        
+        -- Corner Box
+        if self.Settings.BoxType == "Corner" and not sleeping then
+            local cornerLength = math.min(size.X, size.Y) * 0.2
+            
+            espData.obj.corner_tl_1.From = corners.topLeft
+            espData.obj.corner_tl_1.To = corners.topLeft + Vector2.new(cornerLength, 0)
+            espData.obj.corner_tl_1.Visible = true
+            
+            espData.obj.corner_tl_2.From = corners.topLeft
+            espData.obj.corner_tl_2.To = corners.topLeft + Vector2.new(0, cornerLength)
+            espData.obj.corner_tl_2.Visible = true
+            
+            espData.obj.corner_tr_1.From = corners.topRight
+            espData.obj.corner_tr_1.To = corners.topRight + Vector2.new(-cornerLength, 0)
+            espData.obj.corner_tr_1.Visible = true
+            
+            espData.obj.corner_tr_2.From = corners.topRight
+            espData.obj.corner_tr_2.To = corners.topRight + Vector2.new(0, cornerLength)
+            espData.obj.corner_tr_2.Visible = true
+            
+            espData.obj.corner_bl_1.From = corners.bottomLeft
+            espData.obj.corner_bl_1.To = corners.bottomLeft + Vector2.new(cornerLength, 0)
+            espData.obj.corner_bl_1.Visible = true
+            
+            espData.obj.corner_bl_2.From = corners.bottomLeft
+            espData.obj.corner_bl_2.To = corners.bottomLeft + Vector2.new(0, -cornerLength)
+            espData.obj.corner_bl_2.Visible = true
+            
+            espData.obj.corner_br_1.From = corners.bottomRight
+            espData.obj.corner_br_1.To = corners.bottomRight + Vector2.new(-cornerLength, 0)
+            espData.obj.corner_br_1.Visible = true
+            
+            espData.obj.corner_br_2.From = corners.bottomRight
+            espData.obj.corner_br_2.To = corners.bottomRight + Vector2.new(0, -cornerLength)
+            espData.obj.corner_br_2.Visible = true
+        end
+        
+        if self.Settings.Name then
+            espData.obj.name.Text = sleeping and "Sleeper" or playerName
+            espData.obj.name.Position = corners.topLeft + (corners.topRight - corners.topLeft) / 2 - Vector2.new(0, espData.obj.name.TextBounds.Y + 2)
+            espData.obj.name.Visible = true
+        else
+            espData.obj.name.Visible = false
+        end
+        
+        if not sleeping then
+            local bottom = (corners.bottomLeft + corners.bottomRight) * 0.5
+            local yOffset = 5
+            
+            if espData.weapon and self.Settings.Weapon then
+                local weaponName = GetEquippedWeapon(model)
+                espData.weapon.Text = weaponName
+                espData.weapon.Position = bottom + Vector2.new(0, yOffset)
+                espData.weapon.Visible = true
+                yOffset = yOffset + 15
+            else
+                if espData.weapon then
+                    espData.weapon.Visible = false
+                end
+            end
+            
+            if espData.distance and self.Settings.Distance then
+                espData.distance.Text = tostring(math.floor(distance)) .. "m"
+                espData.distance.Position = bottom + Vector2.new(0, yOffset)
+                espData.distance.Visible = true
+            else
+                if espData.distance then
+                    espData.distance.Visible = false
+                end
+            end
+        else
+            if espData.weapon then
+                espData.weapon.Visible = false
+            end
+            if espData.distance then
+                espData.distance.Visible = false
+            end
+        end
+        
+        if self.Settings.Skeleton and not sleeping then
+            for _, part in pairs(model:GetChildren()) do
+                local skeletonLine = espData.obj["skeleton_" .. part.Name]
+                local parentPart = skeleton_order[part.Name] and model:FindFirstChild(skeleton_order[part.Name])
+                
+                if skeletonLine and parentPart and part:IsA("BasePart") and parentPart:IsA("BasePart") then
+                    local partPos, _ = Camera:WorldToViewportPoint(part.Position)
+                    local parentPos, _ = Camera:WorldToViewportPoint(parentPart.Position)
+                    skeletonLine.From = Vector2.new(partPos.X, partPos.Y)
+                    skeletonLine.To = Vector2.new(parentPos.X, parentPos.Y)
+                    skeletonLine.Visible = true
+                else
+                    if skeletonLine then
+                        skeletonLine.Visible = false
+                    end
+                end
+            end
+        else
+            for required, _ in pairs(skeleton_order) do
+                local skeletonLine = espData.obj["skeleton_" .. required]
+                if skeletonLine then
+                    skeletonLine.Visible = false
+                end
+            end
+        end
+
+        if self.Settings.Tracers and not sleeping then
+            local torsoPos, onScreenTorso = worldToScreen(lowertorso.Position)
+            if onScreenTorso then
+                local screenOrigin
+                if self.Settings.TracerOrigin == "Bottom" then
+                    screenOrigin = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y)
+                elseif self.Settings.TracerOrigin == "Middle" then
+                    screenOrigin = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+                else -- "Top"
+                    screenOrigin = Vector2.new(Camera.ViewportSize.X / 2, 0)
+                end
+                espData.obj.tracer.From = screenOrigin
+                espData.obj.tracer.To = torsoPos
+                espData.obj.tracer.Visible = true
+            else
+                espData.obj.tracer.Visible = false
+            end
+        else
+            espData.obj.tracer.Visible = false
+        end
+        
+        if self.Settings.LookDirection and not sleeping then
+            local headCFrame = head.CFrame
+            local lookVector = headCFrame.LookVector * self.Settings.LookDirectionLength
+            local endPos = head.Position + lookVector
+            local startPos2D, onScreen1 = worldToScreen(head.Position)
+            local endPos2D, onScreen2 = worldToScreen(endPos)
+            
+            if onScreen1 and onScreen2 then
+                espData.obj.lookdir.From = startPos2D
+                espData.obj.lookdir.To = endPos2D
+                espData.obj.lookdir.Visible = true
+                
+                local direction = (endPos2D - startPos2D).Unit
+                local perpendicular = Vector2.new(-direction.Y, direction.X)
+                local arrowSize = 10
+                local arrowAngle = 0.4
+                
+                local arrow1Start = endPos2D
+                local arrow1Direction = (direction * -1 + perpendicular * arrowAngle).Unit
+                local arrow1End = arrow1Start + arrow1Direction * arrowSize
+                
+                espData.obj.lookdir_arrow1.From = arrow1Start
+                espData.obj.lookdir_arrow1.To = arrow1End
+                espData.obj.lookdir_arrow1.Visible = true
+                
+                local arrow2Start = endPos2D
+                local arrow2Direction = (direction * -1 - perpendicular * arrowAngle).Unit
+                local arrow2End = arrow2Start + arrow2Direction * arrowSize
+                
+                espData.obj.lookdir_arrow2.From = arrow2Start
+                espData.obj.lookdir_arrow2.To = arrow2End
+                espData.obj.lookdir_arrow2.Visible = true
+            else
+                espData.obj.lookdir.Visible = false
+                espData.obj.lookdir_arrow1.Visible = false
+                espData.obj.lookdir_arrow2.Visible = false
+            end
+        else
+            espData.obj.lookdir.Visible = false
+            espData.obj.lookdir_arrow1.Visible = false
+            espData.obj.lookdir_arrow2.Visible = false
+        end
+        
+        if self.Settings.Chams and not sleeping then
+            espData.chams.Enabled = true
+        else
+            espData.chams.Enabled = false
+        end
+    end)
+end
+
+function ESPSystem:DestroyPlayerESP(model)
+    local espData = self.LoadedPlayers[model]
+    if not espData then return end
+    
+    if espData.connection then
+        espData.connection:Disconnect()
+    end
+    
+    for _, v in pairs(espData.obj) do
+        if v then
+            pcall(function() v:Remove() end)
+        end
+    end
+    
+    if espData.chams then
+        pcall(function() espData.chams:Destroy() end)
+    end
+    
+    if espData.distance then
+        pcall(function() espData.distance:Remove() end)
+    end
+    
+    if espData.weapon then
+        pcall(function() espData.weapon:Remove() end)
+    end
+    
+    self.LoadedPlayers[model] = nil
+end
+
+function ESPSystem:Load()
+    if self.Loaded then return end
+    
+    for _, model in pairs(Services.Workspace:GetChildren()) do
+        if model:IsA("Model") and model ~= LocalPlayer.Character then
+            task.spawn(function()
+                task.wait(0.3)
+                self:CreatePlayerESP(model)
+            end)
+        end
+    end
+    
+    self.Connections.PlayerAdded = Services.Players.PlayerAdded:Connect(function(player)
+        player.CharacterAdded:Connect(function(character)
+            task.spawn(function()
+                task.wait(0.5)
+                self:CreatePlayerESP(character)
+            end)
+        end)
+    end)
+    
+    self.Connections.ChildAdded = Services.Workspace.ChildAdded:Connect(function(child)
+        if child:IsA("Model") and child ~= LocalPlayer.Character then
+            task.spawn(function()
+                task.wait(0.3)
+                self:CreatePlayerESP(child)
+            end)
+        end
+    end)
+    
+    self.Connections.ChildRemoved = Services.Workspace.ChildRemoved:Connect(function(child)
+        self:DestroyPlayerESP(child)
+    end)
+    
+    self.Loaded = true
+end
+
+function ESPSystem:Unload()
+    if not self.Loaded then return end
+    
+    for model, _ in pairs(self.LoadedPlayers) do
+        self:DestroyPlayerESP(model)
+    end
+    
+    for _, connection in pairs(self.Connections) do
+        if connection then
+            connection:Disconnect()
+        end
+    end
+    
+    self.Connections = {}
+    self.Loaded = false
+end
+
+-- PLAYER ESP UI
+local PlayerESPGroup = Tabs.PlayerESP:AddLeftGroupbox('Player ESP')
+
+PlayerESPGroup:AddToggle('PlayerESPEnabled', {
+    Text = 'Enable Player ESP',
+    Default = false,
+    Tooltip = 'Enable or disable player ESP rendering'
+})
+
+PlayerESPGroup:AddDivider()
+PlayerESPGroup:AddLabel('Box Settings')
+
+PlayerESPGroup:AddDropdown('PlayerESPBoxType', {
+    Values = { 'None', '2D', '3D', 'Corner' },
+    Default = 2,
+    Multi = false,
+    Text = 'Box Type',
+    Tooltip = 'Select the type of box to draw around players'
+})
+
+PlayerESPGroup:AddToggle('PlayerESPBoxFill', {
+    Text = '2D Box Fill',
+    Default = false,
+    Tooltip = 'Fill the 2D box with transparent color (only works with 2D box)'
+})
+
+PlayerESPGroup:AddDivider()
+PlayerESPGroup:AddLabel('Information Display')
+
+PlayerESPGroup:AddToggle('PlayerESPName', {
+    Text = 'Username / Name Tags',
+    Default = true,
+    Tooltip = 'Display player names above their heads'
+})
+
+PlayerESPGroup:AddToggle('PlayerESPDistance', {
+    Text = 'Distance',
+    Default = false,
+    Tooltip = 'Display distance from you to the player'
+})
+
+PlayerESPGroup:AddToggle('PlayerESPWeapon', {
+    Text = 'Weapon',
+    Default = false,
+    Tooltip = 'Show equipped weapon name from HandModel'
+})
+
+PlayerESPGroup:AddDivider()
+PlayerESPGroup:AddLabel('Visual Effects')
+
+PlayerESPGroup:AddToggle('PlayerESPSkeleton', {
+    Text = 'Skeleton',
+    Default = false,
+    Tooltip = 'Show player skeleton overlay'
+})
+
+PlayerESPGroup:AddToggle('PlayerESPChams', {
+    Text = 'Chams',
+    Default = false,
+    Tooltip = 'Highlight players through walls using color overlays'
+})
+
+PlayerESPGroup:AddToggle('PlayerESPLookDir', {
+    Text = 'Look Direction',
+    Default = false,
+    Tooltip = 'Draw a line with arrow showing which direction the player is facing'
+})
+
+PlayerESPGroup:AddSlider('PlayerESPLookLength', {
+    Text = 'Look Direction Length',
+    Default = 10,
+    Min = 5,
+    Max = 30,
+    Rounding = 1,
+    Suffix = ' studs',
+    Tooltip = 'How far the look direction line extends'
+})
+
+PlayerESPGroup:AddToggle('PlayerESPTracers', {
+    Text = 'Tracers',
+    Default = false,
+    Tooltip = 'Draw lines from your position to players'
+})
+
+PlayerESPGroup:AddDropdown('PlayerESPTracerOrigin', {
+    Values = { 'Bottom', 'Middle', 'Top' },
+    Default = 1,
+    Multi = false,
+    Text = 'Tracer Origin',
+    Tooltip = 'Where tracers originate from on your screen'
+})
+
+PlayerESPGroup:AddDivider()
+PlayerESPGroup:AddLabel('Color Settings')
+
+PlayerESPGroup:AddToggle('PlayerESPRainbow', {
+    Text = 'Rainbow Mode',
+    Default = false,
+    Tooltip = 'Use animated rainbow colors for ESP'
+})
+
+PlayerESPGroup:AddLabel('ESP Color (Non-Rainbow)'):AddColorPicker('PlayerESPColor', {
+    Default = Color3.fromRGB(0, 145, 255),
+    Title = 'ESP Color',
+    Transparency = 0,
+    Tooltip = 'Set the color when Rainbow Mode is OFF'
+})
+
+PlayerESPGroup:AddDivider()
+PlayerESPGroup:AddLabel('Distance Settings')
+
+PlayerESPGroup:AddToggle('PlayerESPShowSleepers', {
+    Text = 'Show Sleepers',
+    Default = true,
+    Tooltip = 'Show ESP for sleeping players'
+})
+
+PlayerESPGroup:AddSlider('PlayerESPMaxDistance', {
+    Text = 'Max Distance',
+    Default = 1500,
+    Min = 100,
+    Max = 5000,
+    Rounding = 0,
+    Suffix = 'm',
+    Tooltip = 'Maximum range to draw player ESP elements'
+})
+
+Toggles.PlayerESPEnabled:OnChanged(function()
+    ESPSystem.Settings.Enabled = Toggles.PlayerESPEnabled.Value
+    
+    if ESPSystem.Settings.Enabled then
+        ESPSystem:Load()
+        Library:Notify("Player ESP Enabled", 2)
+    else
+        ESPSystem:Unload()
+        Library:Notify("Player ESP Disabled", 2)
+    end
+end)
+
+Options.PlayerESPBoxType:OnChanged(function()
+    ESPSystem.Settings.BoxType = Options.PlayerESPBoxType.Value
+end)
+
+Toggles.PlayerESPBoxFill:OnChanged(function()
+    ESPSystem.Settings.BoxFill = Toggles.PlayerESPBoxFill.Value
+end)
+
+Toggles.PlayerESPName:OnChanged(function()
+    ESPSystem.Settings.Name = Toggles.PlayerESPName.Value
+end)
+
+Toggles.PlayerESPSkeleton:OnChanged(function()
+    ESPSystem.Settings.Skeleton = Toggles.PlayerESPSkeleton.Value
+end)
+
+Toggles.PlayerESPDistance:OnChanged(function()
+    ESPSystem.Settings.Distance = Toggles.PlayerESPDistance.Value
+end)
+
+Toggles.PlayerESPWeapon:OnChanged(function()
+    ESPSystem.Settings.Weapon = Toggles.PlayerESPWeapon.Value
+end)
+
+Toggles.PlayerESPChams:OnChanged(function()
+    ESPSystem.Settings.Chams = Toggles.PlayerESPChams.Value
+end)
+
+Toggles.PlayerESPLookDir:OnChanged(function()
+    ESPSystem.Settings.LookDirection = Toggles.PlayerESPLookDir.Value
+end)
+
+Options.PlayerESPLookLength:OnChanged(function()
+    ESPSystem.Settings.LookDirectionLength = Options.PlayerESPLookLength.Value
+end)
+
+Toggles.PlayerESPTracers:OnChanged(function()
+    ESPSystem.Settings.Tracers = Toggles.PlayerESPTracers.Value
+end)
+
+Options.PlayerESPTracerOrigin:OnChanged(function()
+    ESPSystem.Settings.TracerOrigin = Options.PlayerESPTracerOrigin.Value
+end)
+
+Toggles.PlayerESPRainbow:OnChanged(function()
+    ESPSystem.Settings.UseRainbow = Toggles.PlayerESPRainbow.Value
+end)
+
+Options.PlayerESPColor:OnChanged(function()
+    ESPSystem.Settings.Color = Options.PlayerESPColor.Value
+end)
+
+Options.PlayerESPMaxDistance:OnChanged(function()
+    ESPSystem.Settings.MaxDistance = Options.PlayerESPMaxDistance.Value
+end)
+
+Toggles.PlayerESPShowSleepers:OnChanged(function()
+    ESPSystem.Settings.ShowSleepers = Toggles.PlayerESPShowSleepers.Value
+end)
+
+-----------------------
+-- ORE ESP SYSTEM --
+-----------------------
+
+local OreESPContainer = Instance.new("Folder", Services.CoreGui.RobloxGui)
+OreESPContainer.Name = "OreESPContainer"
+
+local ore_identification = {
+    Stone = { MeshId = "rbxassetid://12939036056", ChildCount = 1 },
+    Nitrate = { Color = Color3.fromRGB(248, 248, 248) },
+    Iron = { Color = Color3.fromRGB(199, 172, 120) }
+}
+
+local OreESPSystem = {
+    Loaded = false,
+    LoadedOres = {},
+    Connections = {},
+    Settings = {
+        Enabled = false,
+        DistanceLimit = false,
+        MaxDistance = 1200,
+        TextSize = 14,
+        OutlineEnabled = true,
+        ChamsEnabled = true,
+        ChamsVisibleOnly = false,
+        AllowedOres = {
+            Stone = false,
+            Iron = false,
+            Nitrate = false
+        },
+        OreColors = {
+            Stone = Color3.fromRGB(100, 100, 100),
+            Iron = Color3.fromRGB(255, 165, 0),
+            Nitrate = Color3.fromRGB(200, 200, 200)
+        },
+        OutlineColor = Color3.fromRGB(0, 0, 0),
+        ChamsOutlineColor = Color3.fromRGB(255, 225, 225)
+    }
+}
+
+local function identifyOre(model)
+    if model.ClassName ~= "Model" then return nil, nil end
+    
+    local meshpart = model:FindFirstChildOfClass("MeshPart")
+    if not meshpart then return nil, nil end
+    
+    if meshpart.MeshId == ore_identification.Stone.MeshId then
+        if #model:GetChildren() == 1 then
+            return "Stone", meshpart
+        else
+            for _, part in pairs(model:GetChildren()) do
+                if part:IsA("BasePart") then
+                    if part.Color == ore_identification.Nitrate.Color then
+                        return "Nitrate", part
+                    elseif part.Color == ore_identification.Iron.Color then
+                        return "Iron", part
+                    end
+                end
+            end
+        end
+    end
+    
+    return nil, nil
+end
+
+local function worldToScreenOre(world)
+    local screen, inBounds = Camera:WorldToViewportPoint(world)
+    return Vector2.new(screen.X, screen.Y), inBounds
+end
+
+function OreESPSystem:CreateOreESP(model)
+    local oreName, mainPart = identifyOre(model)
+    
+    if not oreName or not mainPart or not self.Settings.AllowedOres[oreName] then
+        return
+    end
+    
+    if self.LoadedOres[model] then
+        return
+    end
+    
+    local label = Drawing.new("Text")
+    label.Center = true
+    label.Visible = false
+    label.Text = oreName
+    label.Size = self.Settings.TextSize
+    label.Font = Drawing.Fonts.Plex
+    label.Color = self.Settings.OreColors[oreName]
+    label.Transparency = 1
+    label.Outline = self.Settings.OutlineEnabled
+    label.OutlineColor = self.Settings.OutlineColor
+    
+    local chams = Instance.new("Highlight")
+    chams.Name = "OreChams_" .. oreName
+    chams.Parent = OreESPContainer
+    chams.Adornee = model
+    chams.FillColor = self.Settings.OreColors[oreName]
+    chams.FillTransparency = 0.5
+    chams.OutlineColor = self.Settings.ChamsOutlineColor
+    chams.OutlineTransparency = 0
+    chams.DepthMode = self.Settings.ChamsVisibleOnly and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
+    chams.Enabled = false
+    
+    self.LoadedOres[model] = {
+        oreName = oreName,
+        mainPart = mainPart,
+        label = label,
+        chams = chams,
+        connection = nil
+    }
+    
+    local oreData = self.LoadedOres[model]
+    
+    oreData.connection = Services.RunService.RenderStepped:Connect(function()
+        if not self.Settings.Enabled or not self.Settings.AllowedOres[oreName] then
+            label.Visible = false
+            chams.Enabled = false
+            return
+        end
+        
+        if not mainPart or not mainPart.Parent then
+            label.Visible = false
+            chams.Enabled = false
+            return
+        end
+        
+        local distance = (Camera.CFrame.Position - mainPart.Position).Magnitude
+        
+        if self.Settings.DistanceLimit and distance > self.Settings.MaxDistance then
+            label.Visible = false
+            chams.Enabled = false
+            return
+        end
+        
+        local position, onScreen = worldToScreenOre(mainPart.Position)
+        
+        if not onScreen then
+            label.Visible = false
+            chams.Enabled = false
+            return
+        end
+        
+        label.Position = position
+        label.Text = oreName
+        label.Size = self.Settings.TextSize
+        label.Color = self.Settings.OreColors[oreName]
+        label.Outline = self.Settings.OutlineEnabled
+        label.OutlineColor = self.Settings.OutlineColor
+        label.Visible = true
+        
+        chams.FillColor = self.Settings.OreColors[oreName]
+        chams.OutlineColor = self.Settings.ChamsOutlineColor
+        chams.DepthMode = self.Settings.ChamsVisibleOnly and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
+        chams.Enabled = self.Settings.ChamsEnabled
+    end)
+end
+
+function OreESPSystem:DestroyOreESP(model)
+    local oreData = self.LoadedOres[model]
+    if not oreData then return end
+    
+    if oreData.connection then
+        oreData.connection:Disconnect()
+    end
+    
+    if oreData.label then
+        pcall(function() oreData.label:Remove() end)
+    end
+    
+    if oreData.chams then
+        pcall(function() oreData.chams:Destroy() end)
+    end
+    
+    self.LoadedOres[model] = nil
+end
+
+function OreESPSystem:Load()
+    if self.Loaded then return end
+    
+    for _, model in pairs(Services.Workspace:GetChildren()) do
+        task.spawn(function()
+            self:CreateOreESP(model)
+        end)
+    end
+    
+    self.Connections.ChildAdded = Services.Workspace.ChildAdded:Connect(function(child)
+        task.spawn(function()
+            task.wait(0.1)
+            self:CreateOreESP(child)
+        end)
+    end)
+    
+    self.Connections.ChildRemoved = Services.Workspace.ChildRemoved:Connect(function(child)
+        self:DestroyOreESP(child)
+    end)
+    
+    self.Loaded = true
+end
+
+function OreESPSystem:Unload()
+    if not self.Loaded then return end
+    
+    for model, _ in pairs(self.LoadedOres) do
+        self:DestroyOreESP(model)
+    end
+    
+    for _, connection in pairs(self.Connections) do
+        if connection then
+            connection:Disconnect()
+        end
+    end
+    
+    self.Connections = {}
+    self.Loaded = false
+end
+
+function OreESPSystem:RefreshAll()
+    if not self.Loaded then return end
+    
+    for model, oreData in pairs(self.LoadedOres) do
+        local oreName = oreData.oreName
+        
+        oreData.label.Size = self.Settings.TextSize
+        oreData.label.Color = self.Settings.OreColors[oreName]
+        oreData.label.Outline = self.Settings.OutlineEnabled
+        oreData.label.OutlineColor = self.Settings.OutlineColor
+        
+        oreData.chams.FillColor = self.Settings.OreColors[oreName]
+        oreData.chams.OutlineColor = self.Settings.ChamsOutlineColor
+        oreData.chams.DepthMode = self.Settings.ChamsVisibleOnly and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
+    end
+end
+
+-- ORE ESP UI
+local EspRightTabbox = Tabs.PlayerESP:AddRightTabbox()
+local OreESP = EspRightTabbox:AddTab('Ore ESP')
+
+OreESP:AddToggle('OreESPEnabled', {
+    Text = 'Enable Ore ESP',
+    Default = false,
+    Tooltip = 'Show ESP for ores',
+    Callback = function(value)
+        OreESPSystem.Settings.Enabled = value
+        if value then
+            OreESPSystem:Load()
+            Library:Notify("Ore ESP Enabled", 2)
+        else
+            OreESPSystem:Unload()
+            Library:Notify("Ore ESP Disabled", 2)
+        end
+    end
+})
+
+OreESP:AddDropdown('OreTypeDropdown', {
+    Values = {'---','Stone', 'Iron', 'Nitrate' },
+    Default = 1,
+    Multi = true,
+    Text = 'Ore Types',
+    Tooltip = 'Select multiple ore types to display',
+    Callback = function(value)
+        OreESPSystem.Settings.AllowedOres.Stone = value.Stone or false
+        OreESPSystem.Settings.AllowedOres.Iron = value.Iron or false
+        OreESPSystem.Settings.AllowedOres.Nitrate = value.Nitrate or false
+        
+        if OreESPSystem.Loaded then
+            OreESPSystem:Unload()
+            task.wait(0.1)
+            OreESPSystem:Load()
+        end
+    end
+})
+
+OreESP:AddToggle('OreESPDistanceLimit', {
+    Text = 'Distance Limit',
+    Default = false,
+    Tooltip = 'Enable distance limit for ore ESP',
+    Callback = function(value)
+        OreESPSystem.Settings.DistanceLimit = value
+    end
+})
+
+OreESP:AddSlider('OreESPMaxDistance', {
+    Text = 'Max Distance',
+    Default = 1200,
+    Min = 100,
+    Max = 5000,
+    Rounding = 0,
+    Suffix = 'm',
+    Tooltip = 'Maximum distance to render ore ESP',
+    Callback = function(value)
+        OreESPSystem.Settings.MaxDistance = value
+    end
+})
+
+OreESP:AddDivider()
+
+OreESP:AddToggle('OreESPChamsEnabled', {
+    Text = 'Enable Chams',
+    Default = true,
+    Tooltip = 'Show highlight/chams on ores',
+    Callback = function(value)
+        OreESPSystem.Settings.ChamsEnabled = value
+        OreESPSystem:RefreshAll()
+    end
+})
+
+OreESP:AddToggle('OreESPChamsVisibleOnly', {
+    Text = 'Chams Visible Only',
+    Default = false,
+    Tooltip = 'Only show chams when ore is visible',
+    Callback = function(value)
+        OreESPSystem.Settings.ChamsVisibleOnly = value
+        OreESPSystem:RefreshAll()
+    end
+})
+
+OreESP:AddDivider()
+
+OreESP:AddLabel('Stone Color'):AddColorPicker('StoneESPColor', {
+    Default = Color3.fromRGB(100, 100, 100),
+    Title = 'Stone ESP Color',
+    Transparency = 0,
+    Callback = function(color)
+        OreESPSystem.Settings.OreColors.Stone = color
+        OreESPSystem:RefreshAll()
+    end
+})
+
+OreESP:AddLabel('Iron Color'):AddColorPicker('IronESPColor', {
+    Default = Color3.fromRGB(255, 165, 0),
+    Title = 'Iron ESP Color',
+    Transparency = 0,
+    Callback = function(color)
+        OreESPSystem.Settings.OreColors.Iron = color
+        OreESPSystem:RefreshAll()
+    end
+})
+
+OreESP:AddLabel('Nitrate Color'):AddColorPicker('NitrateESPColor', {
+    Default = Color3.fromRGB(200, 200, 200),
+    Title = 'Nitrate ESP Color',
+    Transparency = 0,
+    Callback = function(color)
+        OreESPSystem.Settings.OreColors.Nitrate = color
+        OreESPSystem:RefreshAll()
+    end
+})
+
+OreESP:AddDivider()
+
+OreESP:AddSlider('OreESPTextSize', {
+    Text = 'Text Size',
+    Default = 14,
+    Min = 10,
+    Max = 24,
+    Rounding = 0,
+    Tooltip = 'Size of ore ESP text',
+    Callback = function(value)
+        OreESPSystem.Settings.TextSize = value
+        OreESPSystem:RefreshAll()
+    end
+})
+
+OreESP:AddToggle('OreESPOutlineEnabled', {
+    Text = 'Text Outline',
+    Default = true,
+    Tooltip = 'Enable text outline',
+    Callback = function(value)
+        OreESPSystem.Settings.OutlineEnabled = value
+        OreESPSystem:RefreshAll()
+    end
+})
+
+OreESP:AddButton({
+    Text = 'Refresh ESP',
+    Func = function()
+        if OreESPSystem.Loaded then
+            OreESPSystem:Unload()
+            task.wait(0.1)
+            OreESPSystem:Load()
+            Library:Notify("Ore ESP Refreshed!", 2)
+        end
+    end,
+    Tooltip = 'Reload all ore ESP'
+})
+-----------------------
+-- WORLD TAB MISC SYSTEM --
+-----------------------
+
+local Camera = workspace.CurrentCamera
+local Lighting = game:GetService("Lighting")
+local Terrain = workspace:FindFirstChildOfClass("Terrain")
+local RunService = game:GetService("RunService")
+
+local sethidden = sethiddenproperty or function(obj, prop, val)
+    pcall(function() obj[prop] = val end)
+end
+
+local WorldMiscSystem = {
+    Settings = {
+        NoFog = false,
+        NoColorShift = false,
+        NoShadows = false,
+        NoGrass = false,
+        AmbientEnabled = false,
+        BrightnessValue = 5,
+        ClockTime = 12
+    },
+    Connection = nil
+}
+
+function WorldMiscSystem:Start()
+    if self.Connection then return end
+    
+    if Terrain then
+        sethidden(Terrain, "Decoration", false)
+    end
+    
+    self.Connection = RunService.RenderStepped:Connect(function()
+        -- No fog
+        if self.Settings.NoFog then
+            Lighting.FogEnd = math.huge
+            Lighting.FogStart = math.huge
+        end
+        
+        -- No color shift
+        if self.Settings.NoColorShift then
+            Lighting.ColorShift_Top = Color3.new(0, 0, 0)
+            Lighting.ColorShift_Bottom = Color3.new(0, 0, 0)
+        end
+        
+        -- No shadows
+        if self.Settings.NoShadows then
+            Lighting.GlobalShadows = false
+        end
+        
+        -- Ambient
+        if self.Settings.AmbientEnabled then
+            Lighting.Ambient = Color3.fromRGB(255, 255, 255)
+            Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+            Lighting.Brightness = self.Settings.BrightnessValue
+            Lighting.ClockTime = self.Settings.ClockTime
+        end
+    end)
+end
+
+function WorldMiscSystem:Stop()
+    if self.Connection then
+        self.Connection:Disconnect()
+        self.Connection = nil
+    end
+end
+
+-- WORLD TAB UI
+local WorldGroup = Tabs.World:AddLeftGroupbox('Misc Settings')
+
+WorldGroup:AddToggle('WorldNoFog', {
+    Text = 'No Fog',
+    Default = false,
+    Tooltip = 'Remove fog from the game'
+})
+
+WorldGroup:AddToggle('WorldNoColorShift', {
+    Text = 'No Color Shift',
+    Default = false,
+    Tooltip = 'Remove color shift effects'
+})
+
+WorldGroup:AddToggle('WorldNoShadows', {
+    Text = 'No Shadows',
+    Default = false,
+    Tooltip = 'Disable global shadows'
+})
+
+WorldGroup:AddToggle('WorldNoGrass', {
+    Text = 'No Grass',
+    Default = false,
+    Tooltip = 'Hide grass (terrain decoration)'
+})
+
+WorldGroup:AddDivider()
+
+WorldGroup:AddToggle('WorldAmbient', {
+    Text = 'Ambient Boost',
+    Default = false,
+    Tooltip = 'Boost ambient lighting'
+})
+
+WorldGroup:AddSlider('WorldBrightness', {
+    Text = 'Brightness',
+    Default = 5,
+    Min = 0,
+    Max = 10,
+    Rounding = 1,
+    Tooltip = 'Adjust brightness level'
+})
+
+WorldGroup:AddSlider('WorldClockTime', {
+    Text = 'Clock Time',
+    Default = 12,
+    Min = 0,
+    Max = 24,
+    Rounding = 1,
+    Suffix = ':00',
+    Tooltip = 'Set time of day'
+})
+
+-- Callbacks
+Toggles.WorldNoFog:OnChanged(function()
+    WorldMiscSystem.Settings.NoFog = Toggles.WorldNoFog.Value
+    if not WorldMiscSystem.Connection then
+        WorldMiscSystem:Start()
+    end
+end)
+
+Toggles.WorldNoColorShift:OnChanged(function()
+    WorldMiscSystem.Settings.NoColorShift = Toggles.WorldNoColorShift.Value
+    if not WorldMiscSystem.Connection then
+        WorldMiscSystem:Start()
+    end
+end)
+
+Toggles.WorldNoShadows:OnChanged(function()
+    WorldMiscSystem.Settings.NoShadows = Toggles.WorldNoShadows.Value
+    if not WorldMiscSystem.Connection then
+        WorldMiscSystem:Start()
+    end
+end)
+
+Toggles.WorldNoGrass:OnChanged(function()
+    WorldMiscSystem.Settings.NoGrass = Toggles.WorldNoGrass.Value
+    if Terrain then
+        sethidden(Terrain, "Decoration", Toggles.WorldNoGrass.Value == false)
+    end
+    if not WorldMiscSystem.Connection then
+        WorldMiscSystem:Start()
+    end
+end)
+
+Toggles.WorldAmbient:OnChanged(function()
+    WorldMiscSystem.Settings.AmbientEnabled = Toggles.WorldAmbient.Value
+    if not WorldMiscSystem.Connection then
+        WorldMiscSystem:Start()
+    end
+end)
+
+Options.WorldBrightness:OnChanged(function()
+    WorldMiscSystem.Settings.BrightnessValue = Options.WorldBrightness.Value
+end)
+
+Options.WorldClockTime:OnChanged(function()
+    WorldMiscSystem.Settings.ClockTime = Options.WorldClockTime.Value
+end)
+
+---------------------------
+-- UI SETTINGS & MANAGERS --
+---------------------------
+Library:OnUnload(function()
+    print('[Execly] Unloading...')
+    UnhookSilentAim()
+    DisableHitboxExpander()
+    if SilentFOVCircle then SilentFOVCircle:Remove() end
+    if SilentSnapLine then SilentSnapLine:Remove() end
+    if SilentTargetCircle then SilentTargetCircle:Remove() end
+    if SilentHL then SilentHL:Destroy() end
+    Library.Unloaded = true
+end)
+
+local MenuGroup = Tabs['UI Settings']:AddLeftGroupbox('Menu')
+MenuGroup:AddButton('Unload', function() Library:Unload() end)
+MenuGroup:AddLabel('Menu bind'):AddKeyPicker('MenuKeybind', { Default = 'Z', NoUI = true, Text = 'Menu keybind' })
+Library.ToggleKeybind = Options.MenuKeybind
+
+ThemeManager:SetLibrary(Library)
+SaveManager:SetLibrary(Library)
+SaveManager:IgnoreThemeSettings()
+SaveManager:SetIgnoreIndexes({ 'MenuKeybind' })
+ThemeManager:SetFolder('ExeclyHEX')
+SaveManager:SetFolder('ExeclyHEX/configs')
+SaveManager:BuildConfigSection(Tabs['UI Settings'])
+ThemeManager:ApplyToTab(Tabs['UI Settings'])
+SaveManager:LoadAutoloadConfig()
+
+print("[Execly] HEX Script loaded successfully!")
+print("[Execly] Press 'Z' to toggle menu")
